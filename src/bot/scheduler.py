@@ -40,7 +40,11 @@ from src.ai.news_processor import (
     select_vienna_good_news_with_summaries,
     curate_digest_news,
 )
-from src.workers.gwp_checker import check_gwp_works, check_water_cuts
+from src.workers.gwp_checker import (
+    GWPUnavailableError,
+    check_gwp_works,
+    check_water_cuts,
+)
 from src.workers.subscriptions_checker import check_expiring_subscriptions
 from src.workers.rates_fetcher import (
     get_crypto_and_forex_rates,
@@ -1170,14 +1174,20 @@ async def _morning_digest_impl(
         logger.info(f"Skipping water-cut section for user {user_id}")
     else:
         logger.info("Checking for water cuts on Vazha Ivereli street")
-        water_cuts = await check_water_cuts()
-        message_lines.append("💧 Отключение воды:")
-        if water_cuts:
-            message_lines.append(water_cuts)
+        try:
+            water_cuts = await check_water_cuts()
+        except GWPUnavailableError:
+            # GWP unreachable (geo-block) — skip the section rather than
+            # claiming "no cuts" we could not actually verify.
+            logger.warning("GWP unavailable — skipping water-cut section")
         else:
-            message_lines.append("Отключений воды на Важа Ивериели не запланировано")
-            logger.info("No water cuts found on Vazha Ivereli street")
-        message_lines.append("")
+            message_lines.append("💧 Отключение воды:")
+            if water_cuts:
+                message_lines.append(water_cuts)
+            else:
+                message_lines.append("Отключений воды на Важа Ивериели не запланировано")
+                logger.info("No water cuts found on Vazha Ivereli street")
+            message_lines.append("")
 
     # National team matches (Россия/Грузия/Испания/Аргентина): qualifiers, Nations
     # League, friendlies. Merged into the same football sections below.

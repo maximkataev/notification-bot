@@ -9,6 +9,12 @@ API: https://www.gwp.ge/api/Disconnect/ByCity?cityId=1  (cityId 1 = Tbilisi)
 Returns both work types in one response:
     type "გეგმიური"     → Planned Works  (scheduled-works tab)
     type "არაგეგმიური"  → Ongoing Works  (nonscheduled-works tab)
+
+GWP drops TCP from most foreign datacenter ranges (incl. our OVH PL VPS), so
+in prod the list is fetched from our relay on the MVPS ES VPS, whose IP GWP
+still accepts (`deploy/gwp-relay/`). Secrets `GWP_RELAY_URL` (e.g.
+`http://89.38.129.135:8787/disconnections`) + `GWP_RELAY_TOKEN`.
+Unset → direct request (works from a Georgian IP, e.g. local dev).
 """
 
 import logging
@@ -18,9 +24,15 @@ from typing import Optional, List, Dict
 
 import httpx
 
+from src.utils.doppler import get_secret
+
 logger = logging.getLogger(__name__)
 
 GWP_API_URL = "https://www.gwp.ge/api/Disconnect/ByCity?cityId=1"  # Tbilisi
+
+
+class GWPUnavailableError(Exception):
+    """GWP API could not be reached — result is unknown, not "no cuts"."""
 
 # Streets we care about (various spellings and languages).
 # Correct name is "ვაჟა ივერიელი" / "Vazha Iverieli". We match on the
@@ -41,25 +53,35 @@ TYPE_LABELS = {
 async def _fetch_disconnections() -> List[Dict]:
     """Fetch the raw list of current water disconnections from the GWP API.
 
-    Returns both planned and ongoing works. Empty list on any failure.
+    Returns both planned and ongoing works.
+
+    Raises:
+        GWPUnavailableError: the API could not be reached or returned garbage.
     """
+    url = GWP_API_URL
+    headers = {"Accept": "application/json"}
+    via = "direct"
+    relay_url = get_secret("GWP_RELAY_URL")
+    if relay_url:
+        url = relay_url
+        headers["Authorization"] = f"Bearer {get_secret('GWP_RELAY_TOKEN') or ''}"
+        via = "via relay"
+
     try:
-        async with httpx.AsyncClient(timeout=10.0) as client:
-            response = await client.get(
-                GWP_API_URL,
-                headers={"Accept": "application/json"},
-                follow_redirects=True,
-            )
+        # Relay itself allows up to 10s for GWP, so give it a little headroom.
+        async with httpx.AsyncClient(timeout=15.0) as client:
+            response = await client.get(url, headers=headers, follow_redirects=True)
             response.raise_for_status()
             data = response.json()
-            if isinstance(data, list):
-                return data
-            logger.warning(f"GWP API returned unexpected payload type: {type(data)}")
-            return []
     except Exception as e:
-        logger.warning(f"⚠️  Failed to fetch GWP API: {type(e).__name__}: {e}")
+        logger.warning(f"⚠️  Failed to fetch GWP API ({via}): {type(e).__name__}: {e}")
         logger.debug("Full error:", exc_info=True)
-        return []
+        raise GWPUnavailableError(f"{type(e).__name__}: {e}") from e
+
+    if not isinstance(data, list):
+        logger.warning(f"GWP API returned unexpected payload type: {type(data)}")
+        raise GWPUnavailableError(f"unexpected payload type: {type(data)}")
+    return data
 
 
 def _item_blob(item: Dict) -> str:
@@ -82,7 +104,10 @@ async def check_gwp_works() -> Optional[List[str]]:
 
     Returns a list of human-readable strings, or None if nothing matches.
     """
-    items = await _fetch_disconnections()
+    try:
+        items = await _fetch_disconnections()
+    except GWPUnavailableError:
+        return None
     works_found = []
 
     for item in items:
@@ -113,6 +138,9 @@ async def check_water_cuts() -> Optional[str]:
     """Return a human-readable water-cut summary for our street (digest section).
 
     Aggregates all matching planned/ongoing works into one string, or None.
+
+    Raises:
+        GWPUnavailableError: GWP unreachable — caller should skip the section.
     """
     items = await _fetch_disconnections()
     lines = []
@@ -147,7 +175,10 @@ async def check_water_cuts_today() -> Optional[str]:
     is clearly in the past. Dates are compared in Tbilisi time (the server may
     run in UTC, which would otherwise shift `today` and silently hide a cut).
     """
-    items = await _fetch_disconnections()
+    try:
+        items = await _fetch_disconnections()
+    except GWPUnavailableError:
+        return None
     today = _tbilisi_today()
 
     for item in items:

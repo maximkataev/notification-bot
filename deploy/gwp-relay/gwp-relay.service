@@ -1,0 +1,23 @@
+# GWP relay for notification-bot. Install on the MVPS ES VPS:
+#   /opt/gwp-relay/gwp_relay.py, /etc/gwp-relay.env (GWP_RELAY_TOKEN=..., 0600)
+#   ufw allow from 51.83.161.127 to any port 8787 proto tcp
+[Unit]
+Description=GWP water-cut relay for notification-bot
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+ExecStart=/usr/bin/python3 /opt/gwp-relay/gwp_relay.py
+EnvironmentFile=/etc/gwp-relay.env
+DynamicUser=yes
+Restart=always
+RestartSec=5
+MemoryMax=64M
+CPUQuota=20%
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target
