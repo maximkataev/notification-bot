@@ -1271,6 +1271,20 @@ async def select_vienna_good_news_with_summaries(
     )
 
 
+# Built-in news profiles for digest recipients who can't run /news_set themselves
+# (bot commands are restricted to the main user). A custom DB prompt still wins.
+USER_NEWS_PROFILES = {
+    554351806: (  # Миша
+        "Я выбираю новости, релевантные для фронтенд-разработчика, который недавно переехал из Перми в Тбилиси. "
+        "Он интересуется: веб-разработкой и фронтендом (JavaScript, TypeScript, React, браузеры, веб-стандарты), "
+        "AI-инструментами для разработчиков, новыми продуктами и стартапами, IT-индустрией и рынком труда в IT, "
+        "жизнью в Грузии и Тбилиси (законы, правила и новости для переехавших), событиями в России, "
+        "экономикой и крупной мировой политикой, позитивными новостями науки и культуры.\n"
+        "Я НЕ выбираю и ИСКЛЮЧАЮ: знаменитостей, шоу-бизнес, новости о звёздах, светскую хронику, вымышленные новости."
+    ),
+}
+
+
 async def select_and_summarize_news_with_gpt(
     politics_news: List[Dict[str, Any]],
     sports_news: List[Dict[str, Any]],
@@ -1367,8 +1381,8 @@ async def select_and_summarize_news_with_gpt(
 
         user_profile_section = (
             custom_prompt
-            if custom_prompt
-            else (
+            or USER_NEWS_PROFILES.get(user_id)
+            or (
                 "Я выбираю новости, релевантные для бизнес- и системного аналитика, проживающего в Грузии. "
                 "Он интересуется: AI и машинным обучением, облачными технологиями, инновациями в IT, "
                 "аналитическими подходами, Big Data, DevOps, системным дизайном, новыми продуктами и стартапами. "

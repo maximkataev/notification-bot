@@ -80,11 +80,11 @@ GOOD_NEWS_ONLY_USERS = {184010236}
 # Users who receive THEMED news only: business / art / fashion / good news (Юля)
 THEMED_NEWS_USERS = {498233237}
 # Users for whom the GWP water-cut section (Vazha Iverieli) is suppressed
-SKIP_WATER_CUTS_USERS = {498233237}
+SKIP_WATER_CUTS_USERS = {498233237, 554351806}
 # Users who get the server/VPS-and-domain expiry section (main user only)
 SERVER_SUBSCRIPTIONS_USERS = {71488343}
-# Users who get the r/tbilisi city highlight section (Максим only)
-TBILISI_REDDIT_USERS = {71488343}
+# Users who get the r/tbilisi city highlight section (Максим, Миша)
+TBILISI_REDDIT_USERS = {71488343, 554351806}
 # Users whose digest omits exchange rates, podcasts/content, and the album of the day
 SKIP_RATES_USERS = {184010236}
 SKIP_CONTENT_RECOMMENDATION_USERS = {184010236}
@@ -94,8 +94,8 @@ CRYPTO_NEWS_USERS = {71488343}
 CRYPTO_NEWS_COUNT = 2
 # Users who get an extra US stock market news item (S&P 500 / Nasdaq investor)
 STOCKS_NEWS_USERS = {71488343}
-# Users who get extra GENERAL Georgia/Tbilisi news items (Максим)
-GEORGIA_NEWS_USERS = {71488343}
+# Users who get extra GENERAL Georgia/Tbilisi news items (Максим, Миша)
+GEORGIA_NEWS_USERS = {71488343, 554351806}
 GEORGIA_NEWS_COUNT = 1
 # Users who get one extra GOOD Georgia/Tbilisi news item (Маша)
 GEORGIA_GOOD_NEWS_USERS = {184010236}
@@ -113,10 +113,11 @@ JOKE_OF_DAY_USERS = {498233237}
 # Users who get the art masterpiece of the day (Юля)
 ART_OF_DAY_USERS = {498233237}
 # Users who get the place-of-the-day recommendation and their city:
-# Маша и Максим — Тбилиси, Юля — Вена
+# Маша, Максим и Миша — Тбилиси, Юля — Вена
 PLACE_OF_DAY_CITIES = {
     184010236: ("tbilisi", "Тбилиси"),
     71488343: ("tbilisi", "Тбилиси"),
+    554351806: ("tbilisi", "Тбилиси"),
     498233237: ("vienna", "Вене"),
 }
 
@@ -146,8 +147,8 @@ WEATHER_LOCATIONS = {498233237: ("vienna", "Вене")}
 DEFAULT_WEATHER_LOCATION = ("tbilisi", "Тбилиси")
 
 # Display names + grammatical gender for the personalized morning greeting
-USER_NAMES = {184010236: "Маша", 498233237: "Юля", 71488343: "Максим"}
-USER_GENDER = {184010236: "женского", 498233237: "женского", 71488343: "мужского"}
+USER_NAMES = {184010236: "Маша", 498233237: "Юля", 71488343: "Максим", 554351806: "Миша"}
+USER_GENDER = {184010236: "женского", 498233237: "женского", 71488343: "мужского", 554351806: "мужского"}
 
 # Russian weekday names (Monday=0 .. Sunday=6)
 WEEKDAYS_RU = [
@@ -1548,10 +1549,10 @@ def _get_secondary_users() -> list:
     Format: TELEGRAM_SECONDARY_USERS=[user_id1, user_id2, ...]
     Example: [184010236, 498233237]
 
-    Default: [184010236, 498233237] (hardcoded digest recipients without tasks)
+    Default: [184010236, 498233237, 554351806] (hardcoded digest recipients without tasks)
     """
     # Hardcoded default secondary users
-    DEFAULT_SECONDARY_USERS = [184010236, 498233237]
+    DEFAULT_SECONDARY_USERS = [184010236, 498233237, 554351806]
 
     try:
         users_json = get_secret("TELEGRAM_SECONDARY_USERS")
