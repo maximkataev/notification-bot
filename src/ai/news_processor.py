@@ -154,6 +154,32 @@ def _coerce_item_list(payload: Any, depth: int = 0) -> Optional[List[Dict[str, A
     return None
 
 
+def _salvage_truncated_array(text: str) -> Optional[List[Any]]:
+    """Recover the complete items of a JSON array that was cut off mid-item.
+
+    A reply that hits max_completion_tokens ends inside an item, so neither the whole
+    text nor the [ ... ] fallback parses — the section was dropped even though the
+    first items were complete.
+    """
+    start = text.find("[")
+    if start == -1:
+        return None
+    decoder = json.JSONDecoder()
+    items: List[Any] = []
+    pos = start + 1
+    while True:
+        while pos < len(text) and text[pos] in " \t\r\n,":
+            pos += 1
+        if pos >= len(text) or text[pos] == "]":
+            break
+        try:
+            item, pos = decoder.raw_decode(text, pos)
+        except json.JSONDecodeError:
+            break
+        items.append(item)
+    return items or None
+
+
 def _parse_selection(gpt_response: str, label: str) -> Optional[List[Dict[str, Any]]]:
     """Parse a selector's reply into a list of {"index", "category", "description_ru"}.
 
@@ -187,6 +213,10 @@ def _parse_selection(gpt_response: str, label: str) -> Optional[List[Dict[str, A
                 payload = json.loads(match.group())
             except json.JSONDecodeError:
                 payload = None
+        if payload is None:
+            payload = _salvage_truncated_array(text)
+            if payload is not None:
+                logger.warning(f"{label}: reply was truncated, kept {len(payload)} complete item(s)")
         if payload is None:
             logger.error(f"Failed to parse {label} JSON: {gpt_response[:200]}")
             return None
@@ -825,7 +855,8 @@ Return ONLY a valid JSON array."""
                         {"role": "user", "content": user_prompt},
                     ],
                     "temperature": 0.5,
-                    "max_completion_tokens": 300 + 250 * count,
+                    # 250/item was cut off mid-JSON on long Georgian stories
+                    "max_completion_tokens": 600 + 400 * count,
                 },
             )
 
@@ -980,7 +1011,8 @@ Return ONLY a valid JSON array."""
                         {"role": "user", "content": user_prompt},
                     ],
                     "temperature": 0.5,
-                    "max_completion_tokens": 300 + 250 * count,
+                    # 250/item was cut off mid-JSON on long Georgian stories
+                    "max_completion_tokens": 600 + 400 * count,
                 },
             )
 
@@ -1140,6 +1172,8 @@ Return ONLY a valid JSON array."""
 - ⚠️ Если новость не подходит по географии/теме или ты не можешь составить описание —
   верни в "description_ru" РОВНО символ ❌ (скрипт уберёт её из дайджеста).
   НИКОГДА не пиши «я не могу оценить эту новость».
+- ⚠️ В массиве РОВНО {count} элемент(а), лучшие первыми. НЕ описывай остальные новости из
+  списка — лишние элементы обрезаются лимитом ответа, и в дайджест попадает не лучшая новость
 - Только JSON-массив, без другого текста
 
 {_SUMMARY_EXAMPLES}
@@ -1163,7 +1197,8 @@ Return ONLY a valid JSON array."""
                         {"role": "user", "content": user_prompt},
                     ],
                     "temperature": 0.5,
-                    "max_completion_tokens": 300 + 250 * count,
+                    # 250/item was cut off mid-JSON on long Georgian stories
+                    "max_completion_tokens": 600 + 400 * count,
                 },
             )
 

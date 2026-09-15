@@ -584,6 +584,7 @@ async def _fetch_single_youtube_channel(
                     "type": "video",
                     "platform": "youtube",
                     "published": entry.get("published", ""),
+                    "published_at": pub_time.isoformat(),
                 }
                 return video
             except (TypeError, AttributeError):
@@ -714,6 +715,7 @@ async def _fetch_single_podcast(
                     "type": "podcast",
                     "platform": "podcast",
                     "published": entry.get("published", ""),
+                    "published_at": pub_time.isoformat(),
                 }
                 return podcast
             except (TypeError, AttributeError):
@@ -856,6 +858,7 @@ async def _fetch_single_russian_youtube_channel(
                         "platform": "youtube",
                         "language": "ru",
                         "published": entry.get("published", ""),
+                        "published_at": pub_time.isoformat(),
                     }
                     return video
                 except (TypeError, AttributeError):
@@ -971,6 +974,7 @@ async def _fetch_single_russian_podcast(
                         "platform": "podcast",
                         "language": "ru",
                         "published": entry.get("published", ""),
+                        "published_at": pub_time.isoformat(),
                     }
                     return podcast
                 except (TypeError, AttributeError):
@@ -1558,8 +1562,16 @@ async def get_content_recommendation_with_review(user_id: int = 71488343) -> Opt
                 logger.info(f"Dropped {len(items) - len(fresh)} already-sent items")
             return fresh
 
-        # Default: fetch fresh content (last 24 hours)
-        fresh_items = _unseen(await fetch_fresh_content(hours=24))
+        # One 7-day fetch serves both windows: each source returns its newest entry
+        # inside the window, so the 24h set is just the fresh subset. Fetching the
+        # 24h and 7-day windows one after another blew the scheduler's 20s budget
+        # and the whole section was dropped.
+        weekly_items = _unseen(await fetch_fresh_content(hours=168))
+        day_cutoff = datetime.now(timezone.utc) - timedelta(hours=24)
+        fresh_items = [
+            it for it in weekly_items
+            if it.get("published_at") and datetime.fromisoformat(it["published_at"]) >= day_cutoff
+        ]
 
         if fresh_items:
             logger.info(f"✓ Found {len(fresh_items)} fresh items, selecting best...")
@@ -1573,9 +1585,8 @@ async def get_content_recommendation_with_review(user_id: int = 71488343) -> Opt
         # Nothing fresh in 24h: podcasts/channels rarely publish daily, so widen the
         # window to a week and prefer a real podcast/video before dropping to a music
         # album (the themed-podcast path already uses 168h for the same reason).
-        logger.info("No content in 24h window, widening to last 7 days for podcasts/videos...")
-        weekly_items = _unseen(await fetch_fresh_content(hours=168))
-        if weekly_items:
+        if len(weekly_items) > len(fresh_items):
+            logger.info("No pick in 24h window, widening to last 7 days for podcasts/videos...")
             logger.info(f"✓ Found {len(weekly_items)} items in 7-day window, selecting best...")
             result = await _select_and_describe(weekly_items)
             if result:

@@ -42,7 +42,6 @@ from src.ai.news_processor import (
 )
 from src.workers.gwp_checker import (
     GWPUnavailableError,
-    check_gwp_works,
     check_water_cuts,
 )
 from src.workers.subscriptions_checker import check_expiring_subscriptions
@@ -466,17 +465,6 @@ async def _morning_digest_impl(
         not isinstance(today_events, Exception) and today_events
     ):
         message_lines.append("")
-
-    # Check GWP for works on Vazha Iverievi
-    logger.info("Checking GWP for works on Vazha Iverievi street")
-    gwp_works = await check_gwp_works()
-    if gwp_works:
-        message_lines.append("Планируются работы на Важа Ивериели:")
-        for work in gwp_works:
-            message_lines.append(f"  {work}")
-        message_lines.append("")
-    else:
-        logger.info("No scheduled works on Vazha Iverievi")
 
     # Check Google Sheet for expiring VPS / domains (within 7 days) — main user only
     if user_id in SERVER_SUBSCRIPTIONS_USERS:
