@@ -31,7 +31,7 @@ from src.bot.handlers import (
 )
 from src.bot.scheduler import init_scheduler
 from src.workers.currency_monitor import CurrencyMonitor
-from src.workers.water_cut_monitor import WaterCutMonitor
+from src.workers.outage_monitor import OutageMonitor
 
 logger = get_logger(__name__)
 
@@ -346,10 +346,10 @@ async def main():
     monitor_task = asyncio.create_task(currency_monitor.run_loop())
     logger.info("✓ Currency monitor started in background")
 
-    # Start water cut monitor as background task
-    water_monitor = WaterCutMonitor(bot=bot, chat_id=chat_id)
-    water_monitor_task = asyncio.create_task(water_monitor.run_loop())
-    logger.info("✓ Water cut monitor started in background")
+    # Start power/water/gas outage monitor (qiralo.ge, every 15 min)
+    outage_monitor = OutageMonitor(bot=bot, chat_id=chat_id)
+    outage_monitor_task = asyncio.create_task(outage_monitor.run_loop())
+    logger.info("✓ Outage monitor started in background")
 
     # Run FastAPI server
     import uvicorn
@@ -374,15 +374,15 @@ async def main():
     finally:
         logger.info("Cleaning up...")
         monitor_task.cancel()
-        water_monitor_task.cancel()
+        outage_monitor_task.cancel()
         try:
             await monitor_task
         except asyncio.CancelledError:
             logger.info("Currency monitor task cancelled")
         try:
-            await water_monitor_task
+            await outage_monitor_task
         except asyncio.CancelledError:
-            logger.info("Water cut monitor task cancelled")
+            logger.info("Outage monitor task cancelled")
         scheduler.shutdown()
         await bot.session.close()
         logger.info("✓ Cleanup complete")
