@@ -1320,6 +1320,12 @@ USER_NEWS_PROFILES = {
 }
 
 
+# Readers whose main selection is tilted towards technology: ONE politics/world story
+# (economics only when it is a major event) and TWO technology/AI stories, instead of
+# the default 1-2 politics/economics + 1 technology. Still 6 stories in total.
+TECH_HEAVY_NEWS_USERS = {71488343}
+
+
 async def select_and_summarize_news_with_gpt(
     politics_news: List[Dict[str, Any]],
     sports_news: List[Dict[str, Any]],
@@ -1432,14 +1438,37 @@ async def select_and_summarize_news_with_gpt(
             )
         )
 
+        # Slot layout. Tech-heavy readers trade the second politics/economics slot for
+        # a second technology story; everyone else keeps the default mix.
+        if user_id in TECH_HEAVY_NEWS_USERS:
+            slots_system = """1️⃣ #1: Политика / мир (из пула "politics") — РОВНО 1 новость: главное событие дня.
+   Экономику сюда бери ТОЛЬКО если это крупное событие (кризис, санкции, обвал, решение, меняющее правила игры).
+   НЕ бери макросводки, отчёты, торговые балансы, прогнозы аналитиков, «индекс вырос на 0,3%».
+2️⃣ #2: Спорт (из пула "sports") — ОБЯЗАТЕЛЬНО минимум 1: приоритет ФУТБОЛ, затем хоккей/теннис
+3️⃣ #3: Культура (из пула "culture") — 1 новость
+4️⃣ #4-5: Технологии (из пула "technology") — РОВНО 2 РАЗНЫЕ новости, приоритет AI и всё вокруг него
+5️⃣ #6: ДОБРЫЕ / ХОРОШИЕ НОВОСТИ (ОБЯЗАТЕЛЬНО 1 новость из пула "goodness": животные, волонтёрство, достижения, чудеса, позитив)"""
+            slots_user = """Позиция 1: "available_in": "politics" (РОВНО 1 новость: политика/мир; экономика — только крупное событие, не макросводка)
+Позиция 2: "available_in": "sports" — МИНИМУМ 1 НОВОСТЬ ПРО СПОРТ (ПРИОРИТЕТ ФУТБОЛ > хоккей > теннис > другое)
+Позиция 3: "available_in": "culture"
+Позиция 4 & 5: "available_in": "technology" (2 разные новости, приоритет AI)
+Позиция 6: "available_in": "goodness" — ОБЯЗАТЕЛЬНО 1 ДОБРАЯ / ХОРОШАЯ НОВОСТЬ (ТОЛЬКО ПОЗИТИВ: животные, спасение, доброта, наука/люди помогают людям)"""
+        else:
+            slots_system = """1️⃣ #1-2: Политика (из пула "politics") — 1-2 новости (ОБЯЗАТЕЛЬНО минимум 1)
+2️⃣ #3: Спорт (из пула "sports") — ОБЯЗАТЕЛЬНО минимум 1: приоритет ФУТБОЛ, затем хоккей/теннис
+3️⃣ #4-5: Культура, технологии (по одной из каждого пула)
+4️⃣ #6: ДОБРЫЕ / ХОРОШИЕ НОВОСТИ (ОБЯЗАТЕЛЬНО 1 новость из пула "goodness": животные, волонтёрство, достижения, чудеса, позитив)"""
+            slots_user = """Позиция 1 & 2: "available_in": "politics" (1-2 новости про политику/экономику, минимум одна)
+Позиция 3: "available_in": "sports" — МИНИМУМ 1 НОВОСТЬ ПРО СПОРТ (ПРИОРИТЕТ ФУТБОЛ > хоккей > теннис > другое)
+Позиция 4: "available_in": "culture"
+Позиция 5: "available_in": "technology"
+Позиция 6: "available_in": "goodness" — ОБЯЗАТЕЛЬНО 1 ДОБРАЯ / ХОРОШАЯ НОВОСТЬ (ТОЛЬКО ПОЗИТИВ: животные, спасение, доброта, наука/люди помогают людям)"""
+
         # Build system prompt with user interests
         system_prompt = f"""Я выбираю ровно 6 новостей из 5 специализированных пулов источников.
 
 РАСПРЕДЕЛЕНИЕ ПО ПОЗИЦИЯМ:
-1️⃣ #1-2: Политика (из пула "politics") — 1-2 новости (ОБЯЗАТЕЛЬНО минимум 1)
-2️⃣ #3: Спорт (из пула "sports") — ОБЯЗАТЕЛЬНО минимум 1: приоритет ФУТБОЛ, затем хоккей/теннис
-3️⃣ #4-5: Культура, технологии (по одной из каждого пула)
-4️⃣ #6: ДОБРЫЕ / ХОРОШИЕ НОВОСТИ (ОБЯЗАТЕЛЬНО 1 новость из пула "goodness": животные, волонтёрство, достижения, чудеса, позитив)
+{slots_system}
 
 КРИТИЧЕСКИЕ ПРАВИЛА:
 - Выбираю ТОЛЬКО из указанного пула для каждой позиции ("available_in")
@@ -1470,11 +1499,7 @@ FORMAT - ВАЖНО:
         # Build user prompt with indexed news
         user_prompt = f"""ВЫБЕРИ И ОПИШИ 6 НОВОСТЕЙ ПО СХЕМЕ:
 
-Позиция 1 & 2: "available_in": "politics" (1-2 новости про политику/экономику, минимум одна)
-Позиция 3: "available_in": "sports" — МИНИМУМ 1 НОВОСТЬ ПРО СПОРТ (ПРИОРИТЕТ ФУТБОЛ > хоккей > теннис > другое)
-Позиция 4: "available_in": "culture"
-Позиция 5: "available_in": "technology"
-Позиция 6: "available_in": "goodness" — ОБЯЗАТЕЛЬНО 1 ДОБРАЯ / ХОРОШАЯ НОВОСТЬ (ТОЛЬКО ПОЗИТИВ: животные, спасение, доброта, наука/люди помогают людям)
+{slots_user}
 
 НОВОСТИ:
 {json.dumps(indexed_news, ensure_ascii=False, indent=2)}
@@ -1621,6 +1646,12 @@ _CURATION_READER_PROFILE = """ПРОФИЛЬ ЧИТАТЕЛЯ (Максим):
 - «Новость ради новости»: формально новость есть, а рассказать нечего — ничего не изменилось и не изменится"""
 
 
+# Cap on money stories (economics / finance / markets / crypto / stocks) in the curated
+# list — the reader asked for less economics.
+MONEY_NEWS_MAX = 2
+_MONEY_CATEGORIES = {"crypto", "stocks"}
+
+
 async def curate_digest_news(
     candidates: List[Dict[str, Any]],
     min_count: int = 5,
@@ -1674,7 +1705,10 @@ Return ONLY a valid JSON array of integers — the indices to KEEP."""
 - ОБЯЗАТЕЛЬНО оставь МИНИМУМ ОДНУ новость про политику (категория politics).
 - ОБЯЗАТЕЛЬНО оставь МИНИМУМ ОДНУ новость про спорт (категория sports, особенно футбол).
 - Новость про Грузию (категория georgia) может быть МАКСИМУМ ОДНА (не более 1).
+- ЛИМИТ НА ДЕНЬГИ: суммарно НЕ БОЛЕЕ {MONEY_NEWS_MAX} новостей про экономику, финансы, рынки, крипту и акции — считая категории crypto и stocks И новости из politics, которые по сути про экономику. Читатель просил меньше экономики.
 - Категории crypto и stocks — это его ДЕНЬГИ (позиции в BTC/ETH/SOL и индексах США): оставляй их, если там реальное событие с влиянием на цену; режь, если это дежурная сводка без события.
+- Новости про технологии и AI (категория technology) — его главный интерес: НЕ режь их ради экономики.
+- Новость категории stocks попадает в этот список только после сильного движения индекса (от 1% за сессию) или как итог недели в понедельник — это уже событие, оставь её.
 - Если две новости об одном и том же событии — оставь одну, лучшую.
 - Ранжируй по интересности ИМЕННО ДЛЯ ЭТОГО читателя, сохраняй баланс и разнообразие тем.
 - ЗАПРЕЩЕНО менять порядок, переписывать тексты или добавлять что-то от себя — только индексы
@@ -1749,9 +1783,15 @@ Return ONLY a valid JSON array of integers — the indices to KEEP."""
             if cand_sport:
                 kept.append(cand_sport[0])
 
+        # 5. At most MONEY_NEWS_MAX crypto/stocks items (economics filed under
+        #    "politics" cannot be told apart here — the prompt handles that part)
+        money_indices = [i for i in sorted(set(kept)) if candidates[i].get("category") in _MONEY_CATEGORIES]
+        for extra_money in money_indices[MONEY_NEWS_MAX:]:
+            kept.remove(extra_money)
+
         kept = sorted(set(kept))
 
-        # 5. Respect hard cap of max_count (7)
+        # 6. Respect hard cap of max_count (7)
         if len(kept) > max_count:
             kept = kept[:max_count]
 

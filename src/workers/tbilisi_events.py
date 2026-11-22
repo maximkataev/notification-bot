@@ -1,9 +1,10 @@
 """
 Aggregates events in Tbilisi from free sources:
-- visitgeorgia.ge (official tourism site)
-- Google Calendar public events
-- Meetup.com RSS feeds
-- Direct scraping of venues (theaters, clubs, concert halls)
+- Telegram afisha channels (primary — see tbilisi_telegram_events.py)
+- redevents.ge (concert listings)
+
+The older scrapers (eventbrite, meetup, biletebi, …) are kept in this file but are
+not called: they returned almost nothing or undated/garbled entries.
 """
 
 import asyncio
@@ -15,6 +16,7 @@ import httpx
 from bs4 import BeautifulSoup
 import feedparser
 from playwright.async_api import async_playwright, TimeoutError as PlaywrightTimeoutError
+from src.workers.tbilisi_telegram_events import get_telegram_events
 
 logger = logging.getLogger(__name__)
 
@@ -146,9 +148,10 @@ async def get_tbilisi_events(days_ahead: int = 7) -> List[Dict]:
     logger.debug("🎬 Fetching events from Tbilisi sources...")
 
     tasks = [
-        _scrape_redevents(),           # Russian events site
-        _scrape_eventbrite(),          # Eventbrite Georgia/Tbilisi
-        _scrape_meetup_tbilisi(),      # Meetup.com Tbilisi events
+        get_telegram_events(),         # Telegram afisha channels — the primary source
+        _scrape_redevents(),           # Russian events site (concerts)
+        # _scrape_eventbrite(),          # Disabled: mostly undated entries that were shown as "today"
+        # _scrape_meetup_tbilisi(),      # Disabled: parser returns nothing since the site redesign
         # _scrape_cinemaqa(),            # Disabled: domain no longer resolves (DNS error) + only undated events
         # _scrape_biletebi(),            # Disabled: poor title extraction (concatenated fields)
         # _scrape_georgia_travel(),      # Disabled: poor title extraction (calendar UI noise)
@@ -1469,7 +1472,9 @@ def _is_tbilisi_event(event: Dict) -> bool:
         return False
 
     # 4) Known Tbilisi-scoped sources (their listing URLs are Tbilisi-only) → include
-    if source in ("meetup.com", "redevents.ge", "eventbrite.com"):
+    #    Telegram sources ("@channel") are Tbilisi afisha channels, and their
+    #    extraction step already drops other cities and online events.
+    if source in ("meetup.com", "redevents.ge", "eventbrite.com") or source.startswith("@"):
         return True
 
     # 5) Unknown / unclear location → cautious skip
@@ -1593,73 +1598,85 @@ Description should be interesting, informative, and enticing. Write ONLY the des
 
 
 def format_events_for_telegram(events: List[Dict]) -> str:
-    """Format events list for Telegram message with new format:
+    """All events as one HTML text (may exceed Telegram's limit — see format_events_messages)."""
+    return "\n\n".join(format_events_messages(events))
 
-    Название события • Дата, Время, Место
 
-    Описание на 280 символов
+def format_events_messages(events: List[Dict]) -> List[str]:
+    """Format events as HTML messages (parse_mode="HTML"), grouped by day.
 
-    Цена билета: цена. Ссылка: ссылка
+    Returns a LIST of messages, each within Telegram's length limit:
+
+        <b>Сб, 28 ноября</b>
+
+        20:00 · <b>Название</b>
+        📍 Место · 30 лари
+        Описание
+        <a href="...">@channel</a>
     """
+    import html as _html
 
     if not events:
-        return "На следующую неделю в Тбилиси пока ничего не найдено 🤔"
+        return ["На ближайшую неделю в Тбилиси пока ничего не найдено 🤔"]
 
-    today = datetime.now().date()
-    lines = ["📅 *События в Тбилиси на следующую неделю:*\n"]
+    months = [
+        "января", "февраля", "марта", "апреля", "мая", "июня",
+        "июля", "августа", "сентября", "октября", "ноября", "декабря",
+    ]
+    day_names = ["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"]
+    no_price = {"", "n/a", "по ссылке", "зависит от события"}
 
-    for i, event in enumerate(events, 1):
-        event_date = event.get("date")
+    blocks = ["📅 <b>События в Тбилиси на неделю</b>"]
+    current_date = None
+    for event in sorted(events, key=lambda e: (e.get("date") or "9999-12-31", e.get("time") or "23:59")):
+        try:
+            event_dt = datetime.strptime(event.get("date") or "", "%Y-%m-%d").date()
+        except ValueError:
+            continue
 
-        # Skip past events
-        if event_date:
-            try:
-                event_dt = datetime.strptime(event_date, "%Y-%m-%d").date()
-                if event_dt < today:
-                    continue
-            except ValueError:
-                continue
+        if event_dt != current_date:
+            current_date = event_dt
+            blocks.append(f"<b>{day_names[event_dt.weekday()]}, {event_dt.day} {months[event_dt.month - 1]}</b>")
 
-        # Build event details line: Title • Date, Time, Location
-        title = event.get("title", "Unknown Event")
-        date_str = event.get("date", "N/A")
-        time_str = event.get("time", "N/A")
-        location = event.get("location", "Tbilisi")
+        emoji = EVENT_CATEGORIES.get(event.get("category", "other"), EVENT_CATEGORIES["other"]).split(" ")[0]
+        title = _html.escape(event.get("title") or "Событие")
+        time_str = event.get("time") or ""
+        head = f"{time_str} · " if time_str else ""
+        lines = [f"{emoji} {head}<b>{title}</b>"]
 
-        details_line = f"{title} • {date_str}, {time_str}, {location}"
-        lines.append(f"*{i}. {details_line}*")
+        details = []
+        location = (event.get("location") or "").strip()
+        if location and location.lower() not in ("tbilisi", "тбилиси"):
+            details.append(f"📍 {_html.escape(location)}")
+        price = (event.get("price") or "").strip()
+        if price.lower() not in no_price:
+            details.append(_html.escape(price))
+        if details:
+            lines.append(" · ".join(details))
 
-        # Description (280 chars)
-        description = event.get("description", "")[:280]
+        description = (event.get("description") or "").strip()[:280]
         if description:
-            lines.append(f"\n{description}")
+            lines.append(_html.escape(description))
 
-        # Price and link
-        price = event.get("price")
-        url = event.get("url", "")
-        source = event.get("source", "link")
+        url = event.get("url") or ""
+        if url.startswith(("http://", "https://")):
+            source = _html.escape(event.get("source") or "ссылка")
+            lines.append(f'<a href="{_html.escape(url, quote=True)}">{source}</a>')
 
-        # Only show price if it's a real price (not generic/unknown)
-        show_price = (price and
-                     price not in ["", "N/A", "По ссылке", "Зависит от события",
-                                   "Бесплатно", "бесплатно", "Free"])
+        blocks.append("\n".join(lines))
 
-        footer_parts = []
-        if show_price:
-            footer_parts.append(f"Цена: {price}")
-        if url:
-            # Format link with source name (→ eventbrite.com, → meetup.com, etc)
-            footer_parts.append(f"[→ {source}]({url})")
-
-        if footer_parts:
-            footer = ". ".join(footer_parts)
-            lines.append(f"\n{footer}\n")
-        elif url:
-            lines.append(f"\n[→ {source}]({url})\n")
+    # Pack blocks into messages under Telegram's 4096-char limit
+    messages, current = [], ""
+    for block in blocks:
+        candidate = f"{current}\n\n{block}" if current else block
+        if len(candidate) > 3800 and current:
+            messages.append(current)
+            current = block
         else:
-            lines.append("")
-
-    return "\n".join(lines)
+            current = candidate
+    if current:
+        messages.append(current)
+    return messages
 
 
 def _get_day_name_ru(date: datetime.date) -> str:

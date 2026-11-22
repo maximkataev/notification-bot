@@ -320,8 +320,15 @@ list and `/v2/story` for each body (fetched only for the items kept, in parallel
 **Pools with their own selectors** (main user only, each skipped when nothing fits):
 | Pool | Fetcher | Selector | Count | Digest marker |
 |------|---------|----------|-------|---------------|
-| Crypto | `get_crypto_news` | `select_crypto_news_with_summaries` | 2 | 🪙 |
-| US stocks | `get_stocks_news` | `select_stocks_news_with_summaries` | 1 | 📈 |
+| Crypto | `get_crypto_news` | `select_crypto_news_with_summaries` | 1 | 🪙 |
+| US stocks | `get_stocks_news` | `select_stocks_news_with_summaries` | 1 (not daily) | 📈 |
+
+**Less economics (main user)**:
+- Main selector: `TECH_HEAVY_NEWS_USERS` get 1 politics/world story (economics only as a major
+  event, never a macro recap) and 2 technology/AI stories instead of 1-2 politics/economics + 1 tech
+- The stocks story is gated by `_stocks_news_due()`: Monday (week wrap-up) or a session where the
+  S&P 500 moved ≥ `STOCKS_NEWS_MOVE_THRESHOLD_PCT` (1%). On a routine day the quote is enough
+- Final curation caps money stories (economics / markets / crypto / stocks) at `MONEY_NEWS_MAX = 2`
 
 Crypto is selected for an ACTIVE BTC/ETH/SOL TRADER: price moves with a stated cause, ETF and
 institutional flows, derivatives positioning, regulation, network events. Explainers
@@ -553,6 +560,46 @@ f"({arrow} {abs(change):.1f}% for 24h, ...)"  # Example: (↑ 0.9% for 24h, ↑ 
 
 ---
 
+### 8a. **Markets Calendar** (`src/workers/market_calendar.py`)
+
+One line under «Курсы и рынки», shown ONLY on days with a scheduled market-moving US event
+(`MARKET_CALENDAR_USERS`): `🗓 Сегодня на рынках: базовый PCE (17:30), ВВП США (17:30); отчёты: NVDA`.
+- Macro: TradingView economic calendar (`economic-calendar.tradingview.com/events`, needs the
+  `Origin: https://www.tradingview.com` header), filtered by the `KEY_MACRO_EVENTS` whitelist
+  (Fed decision, CPI, payrolls, PCE, GDP, ISM); times are shown in Tbilisi time
+- Earnings: TradingView scanner, companies above `EARNINGS_MIN_MARKET_CAP` ($300B) reporting today
+- Quiet day or failure → no line at all
+
+---
+
+### 8b. **Rubric of the Day** (`src/workers/fact_of_day.py`) — replaces «Факт дня»
+
+`get_fact_of_day(owner_id, include_tech)` picks ONE of three rubrics at random (the others are
+tried if it yields nothing), retold in 2-3 sentences strictly from the fetched text, with a link:
+
+| Rubric | Source |
+|--------|--------|
+| 📅 Этот день в истории | Wikimedia On This Day feed (ru) + the linked article |
+| ⚙️ Как это устроено | ru.wikipedia most-read (+ en featured article of the day) |
+| 📰 Статья дня с Hacker News | Algolia HN API, last 24h, >150 points — technical deep-dives only |
+
+`TECH_RUBRIC_USERS` get their own pick (stored under their user id) with the HN rubric in the
+draw; everyone else shares one general-interest rubric (`GLOBAL_USER_ID`, history / wiki only).
+History lives in `shown_content` under `fact_item` (90 days). The old uselessfacts.jsph.pl
+source is gone. Quote of the day remains the fallback when every rubric fails.
+
+---
+
+### 8c. **Section Rotation** (`ROTATION_SCHEDULE` in `src/bot/scheduler.py`)
+
+For `ROTATION_USERS` the entertainment sections are not daily — each has its own weekdays so a
+day carries at most 3 of them: idiom EN (Mon/Wed/Fri), idiom ES (Tue/Thu/Sat), place of the day
+(Fri-Sun), «Для вас» (Mon/Wed/Sun), album (Tue/Thu/Sun), movie (Fri/Sat). The meme, the rubric of
+the day and the book of the week are not rotated. Other recipients keep the full daily set.
+`_section_due(user_id, section, weekday)` is the single check.
+
+---
+
 ### 9. **Quote of the Day** (`src/workers/quote_of_day.py`)
 
 Fetches inspirational wisdom/quotes to energize the user for the day.
@@ -705,12 +752,20 @@ Aggregates upcoming Tbilisi events from 4+ sources and generates personalized de
 **Command**: `/events` — shows events for next 7 days
 
 **Event Sources**:
-1. **redevents.ge** — Russian cultural/music events (5+ per week)
-2. **meetup.com** — Tech meetups and community events (3+ per week)
-3. **eventbrite.com** — Concerts, parties, workshops (4+ per week, including time-only events)
-4. **biletebi.ge** — Georgian concerts, theater, sports (12+ per week)
+1. **Telegram afisha channels** (primary, `src/workers/tbilisi_telegram_events.py`) —
+   `TELEGRAM_EVENT_CHANNELS`: @tbilisi_dosug, @tbilisi_afisha, @auditoria_tbilisi, @paperkartuli.
+   Read through the public web preview `https://t.me/s/<channel>` (no API key, paged with
+   `?before=<id>`); gpt-5.4-mini EXTRACTS title/date/time/place/price from each post — fields only
+   from the post text, the date must be present in the post (`_date_supported_by_post`), every
+   event links back to its post. Reposts across channels are collapsed (`_collapse_reposts`).
+   To add a source, append a public channel to `TELEGRAM_EVENT_CHANNELS`.
+2. **redevents.ge** — concert listings
 
-**Total**: ~20 events per week with proper dates/times
+eventbrite / meetup / biletebi scrapers are still in `tbilisi_events.py` but disabled (they
+returned nothing or undated entries that were shown as "today").
+
+**Total**: ~25-30 dated events per week; `/events` shows a GPT-curated 12 (`select_events_with_gpt`),
+grouped by day, sent as HTML (`format_events_messages`, split into several messages if long).
 
 **Feature**: ChatGPT Description Generation
 

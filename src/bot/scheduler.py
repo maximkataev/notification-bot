@@ -12,7 +12,8 @@ from pytz import timezone
 from aiogram import Bot
 from src.utils.doppler import get_secret
 from src.utils.openai_client import get_client
-from src.db.database import get_user_profile, get_news_prompt
+import httpx
+from src.db.database import GLOBAL_USER_ID, get_user_profile, get_news_prompt
 from src.workers.todoist_client import get_todoist_tasks
 from src.ai.weather_sources import get_aggregated_weather, LOCATIONS
 from src.workers.news_fetcher import (
@@ -47,8 +48,10 @@ from src.workers.gwp_checker import (
 from src.workers.subscriptions_checker import check_expiring_subscriptions
 from src.workers.rates_fetcher import (
     get_crypto_and_forex_rates,
+    get_sp500_quote,
     _update_historical_forex_cache,
 )
+from src.workers.market_calendar import get_market_calendar_line
 from src.workers.holidays import get_today_holidays, get_today_events
 from src.workers.air_quality import get_air_quality
 from src.workers.product_hunt import get_top_product
@@ -94,9 +97,33 @@ SKIP_CONTENT_RECOMMENDATION_USERS = {184010236}
 SKIP_ALBUM_USERS = {184010236}
 # Users who get extra crypto news items (main user only) — active BTC/ETH/SOL trader
 CRYPTO_NEWS_USERS = {71488343}
-CRYPTO_NEWS_COUNT = 2
-# Users who get an extra US stock market news item (S&P 500 / Nasdaq investor)
+CRYPTO_NEWS_COUNT = 1
+# Users who get an extra US stock market news item (S&P 500 / Nasdaq investor).
+# The item is NOT daily: it appears on Monday (the week's wrap-up, the pool spans the
+# weekend) or after a session where the S&P 500 moved at least this much — a routine
+# "index added 0.2%" day gets no stocks story, the quote in «Курсы и рынки» is enough.
 STOCKS_NEWS_USERS = {71488343}
+STOCKS_NEWS_WEEKDAY = 0
+STOCKS_NEWS_MOVE_THRESHOLD_PCT = 1.0
+# Users who get the one-line markets calendar (Fed/CPI/payrolls, heavyweight earnings),
+# shown only on days when something is actually scheduled
+MARKET_CALENDAR_USERS = {71488343}
+# Users whose rubric of the day is picked for a tech reader and may be the Hacker News
+# article of the day. Everyone else shares one general-interest rubric (history / wiki).
+TECH_RUBRIC_USERS = {71488343}
+# Rotation of the entertainment sections: instead of every section every day, each one
+# appears on its own weekdays (0 = Monday) so a day carries 2-3 of them. Applies to
+# ROTATION_USERS only; other recipients keep their full daily set. The meme, the rubric
+# of the day and the book of the week (Wednesday) are not rotated.
+ROTATION_USERS = {71488343}
+ROTATION_SCHEDULE = {
+    "idiom_en": {0, 2, 4},   # пн, ср, пт
+    "idiom_es": {1, 3, 5},   # вт, чт, сб
+    "place": {4, 5, 6},      # пт, сб, вс — когда есть время куда-то пойти
+    "content": {0, 2, 6},    # пн, ср, вс
+    "album": {1, 3, 6},      # вт, чт, вс
+    "movie": {4, 5},         # пт, сб
+}
 # Users who get extra GENERAL Georgia/Tbilisi news items (Максим, Миша)
 GEORGIA_NEWS_USERS = {71488343, 554351806}
 GEORGIA_NEWS_COUNT = 1
@@ -189,6 +216,35 @@ def _is_task_urgent_by_keywords(task) -> bool:
 
     text = f"{task.what or ''} {task.raw_text or ''}".lower()
     return any(keyword in text for keyword in urgency_keywords)
+
+
+def _section_due(user_id: int, section: str, weekday: int) -> bool:
+    """Whether a rotated entertainment section is shown to `user_id` on `weekday`."""
+    if user_id not in ROTATION_USERS:
+        return True
+    return weekday in ROTATION_SCHEDULE.get(section, set(range(7)))
+
+
+async def _stocks_news_due(weekday: int) -> bool:
+    """Whether today's digest carries a US stock market story.
+
+    Monday → always (week wrap-up). Other days → only after a session where the
+    S&P 500 moved by STOCKS_NEWS_MOVE_THRESHOLD_PCT or more. Unknown quote → no story.
+    """
+    if weekday == STOCKS_NEWS_WEEKDAY:
+        return True
+    try:
+        async with httpx.AsyncClient(timeout=10.0) as client:
+            quote = await get_sp500_quote(client)
+    except Exception as e:
+        logger.warning(f"S&P 500 quote for stocks-news gate failed: {type(e).__name__}: {str(e)[:100]}")
+        return False
+    change = (quote or {}).get("sp500_change_24h")
+    if change is None:
+        return False
+    due = abs(change) >= STOCKS_NEWS_MOVE_THRESHOLD_PCT
+    logger.info(f"Stocks news gate: S&P 500 moved {change:+.2f}% → {'show' if due else 'skip'}")
+    return due
 
 
 def _handle_gather_exception(result, name: str):
@@ -383,18 +439,31 @@ async def _morning_digest_impl(
 
     message_lines = []
 
-    # Add fact of the day (fallback to quote of the day if unavailable)
-    logger.info("Fetching fact of the day (fallback: quote)")
+    # Weekday in Tbilisi — drives the section rotation and the weekly sections below
+    current_weekday = datetime.now(timezone("Asia/Tbilisi")).weekday()
+
+    # Rubric of the day: «Этот день в истории» / «Как это устроено» / «Статья дня с
+    # Hacker News», one picked at random (fallback to quote of the day if unavailable).
+    # Tech readers get their own pick; everyone else shares one general rubric.
+    logger.info("Fetching rubric of the day (fallback: quote)")
     fact = None
     try:
-        fact = await get_fact_of_day()
+        if user_id in TECH_RUBRIC_USERS:
+            fact = await get_fact_of_day(owner_id=user_id, include_tech=True)
+        else:
+            fact = await get_fact_of_day(owner_id=GLOBAL_USER_ID)
     except Exception as e:
-        logger.warning(f"Fact of day failed: {type(e).__name__}: {e}")
+        logger.warning(f"Rubric of day failed: {type(e).__name__}: {e}")
 
     if fact:
         topic_str = f" ({_esc(fact['topic'])})" if fact.get("topic") else ""
-        message_lines.append(f"💡 <b>Факт дня</b>{topic_str}:")
-        message_lines.append(f"<i>{_esc(fact['text'])}</i>")
+        # Items cached before the rubric rework carry no header/emoji.
+        header = fact.get("header") or "Факт дня"
+        message_lines.append(f"{fact.get('emoji') or '💡'} <b>{_esc(header)}</b>{topic_str}:")
+        message_lines.append(_esc(fact["text"]))
+        if fact.get("url"):
+            link_title = fact.get("link_title") or "Источник"
+            message_lines.append(f'<a href="{_esc_attr(fact["url"])}">{_esc(link_title)}</a>')
         message_lines.append("")
     else:
         logger.info("Fact of day unavailable, falling back to quote of the day")
@@ -540,7 +609,8 @@ async def _morning_digest_impl(
     # Extra US stock market pool — main user only. Wider window than the other pools:
     # Wall Street is shut at weekends (see get_stocks_news).
     stocks_news = []
-    if user_id in STOCKS_NEWS_USERS:
+    show_stocks_news = user_id in STOCKS_NEWS_USERS and await _stocks_news_due(current_weekday)
+    if show_stocks_news:
         try:
             stocks_news = await get_stocks_news()
             logger.info(f"✓ Stocks news fetched: {len(stocks_news)} items")
@@ -712,8 +782,9 @@ async def _morning_digest_impl(
 
     # Extra MARKET and LOCAL news items appended to the same numbered list. Every one
     # of them is skipped silently when its pool is empty or ChatGPT returns ❌:
-    #   Максим — up to 2 crypto stories (BTC/ETH/SOL trader) + 1 US stock market story
-    #   Максим — 2 general Georgia/Tbilisi stories
+    #   Максим — 1 crypto story (BTC/ETH/SOL trader) + 1 US stock market story on
+    #            Mondays / after a ≥1% S&P 500 session (see _stocks_news_due)
+    #   Максим — 1 general Georgia/Tbilisi story
     #   Маша   — 1 GOOD Georgia story (Tbilisi preferred), only if one exists
     #   Юля    — 1 GOOD Vienna story, only if one exists
     async def _append_local_news(selector, pool, emoji, label):
@@ -766,7 +837,7 @@ async def _morning_digest_impl(
             "🪙",
             "crypto",
         )
-    if user_id in STOCKS_NEWS_USERS:
+    if show_stocks_news:
         await _append_local_news(
             select_stocks_news_with_summaries, stocks_news, "📈", "stocks"
         )
@@ -918,6 +989,9 @@ async def _morning_digest_impl(
     # Idiom / euphemism of the day — English + Spanish (Маша и Максим)
     if user_id in IDIOM_OF_DAY_USERS:
         for lang_code, flag in (("en", "🇬🇧"), ("es", "🇪🇸")):
+            if not _section_due(user_id, f"idiom_{lang_code}", current_weekday):
+                logger.info(f"Idiom of the day [{lang_code}] not in today's rotation")
+                continue
             logger.info(f"Fetching idiom of the day [{lang_code}]")
             try:
                 idiom = await get_idiom_of_day(language=lang_code)
@@ -947,7 +1021,7 @@ async def _morning_digest_impl(
 
     # Place of the day — one place to visit, no repeats within 28 days
     # (Маша и Максим — Тбилиси, Юля — Вена)
-    if user_id in PLACE_OF_DAY_CITIES:
+    if user_id in PLACE_OF_DAY_CITIES and _section_due(user_id, "place", current_weekday):
         place_city, place_city_prep = PLACE_OF_DAY_CITIES[user_id]
         logger.info(f"Fetching place of the day [{place_city}]")
         try:
@@ -1070,6 +1144,7 @@ async def _morning_digest_impl(
     else:
         logger.info("Fetching exchange rates with changes")
         rates = await get_crypto_and_forex_rates()
+    rates_rendered = False
     if rates:
         def format_currency(value: float, decimals: int = 2) -> str:
             """Format number with space as thousands separator."""
@@ -1152,10 +1227,25 @@ async def _morning_digest_impl(
             message_lines.append("Курсы и рынки:")
             message_lines.extend(rate_lines)
             message_lines.append("")
+            rates_rendered = True
         else:
             logger.info("Rates dict present but no renderable values — skipping section")
     elif user_id not in SKIP_RATES_USERS:
         logger.info("Failed to fetch rates")
+
+    # Markets calendar — one line, only on days with a scheduled market-moving event
+    if user_id in MARKET_CALENDAR_USERS:
+        try:
+            calendar_line = await get_market_calendar_line()
+        except Exception as e:
+            logger.warning(f"Market calendar failed: {type(e).__name__}: {str(e)[:100]}")
+            calendar_line = None
+        if calendar_line:
+            # Sits directly under the rates block when that block was rendered.
+            if rates_rendered and message_lines[-1] == "":
+                message_lines.pop()
+            message_lines.append(_esc(calendar_line))
+            message_lines.append("")
 
     # Check for water cuts on Vazha Ivereli street (suppressed for some users)
     if user_id in SKIP_WATER_CUTS_USERS:
@@ -1258,6 +1348,8 @@ async def _morning_digest_impl(
     content = None
     if user_id in SKIP_CONTENT_RECOMMENDATION_USERS:
         logger.info(f"Skipping content recommendation for user {user_id}")
+    elif not _section_due(user_id, "content", current_weekday):
+        logger.info("Content recommendation not in today's rotation")
     else:
         logger.info("Fetching content recommendation (max 20s)")
         try:
@@ -1293,6 +1385,8 @@ async def _morning_digest_impl(
     album = None
     if user_id in SKIP_ALBUM_USERS:
         logger.info(f"Skipping album of the day for user {user_id}")
+    elif not _section_due(user_id, "album", current_weekday):
+        logger.info("Album of the day not in today's rotation")
     elif content_type != "music":
         logger.info("Fetching album of the day")
         try:
@@ -1323,9 +1417,9 @@ async def _morning_digest_impl(
             message_lines.append(f"<i>{review}</i>")
         message_lines.append("")
 
-    # Movie / series recommendation for evening — Tue (1), Fri (4), Sat (5), Sun (6) for everyone
-    current_weekday = datetime.now(timezone("Asia/Tbilisi")).weekday()
-    if is_movie_day(current_weekday):
+    # Movie / series recommendation for evening — Tue (1), Fri (4), Sat (5), Sun (6);
+    # rotation users get it on Fri and Sat only
+    if is_movie_day(current_weekday) and _section_due(user_id, "movie", current_weekday):
         logger.info("Fetching movie recommendation for evening")
         try:
             movie = await get_movie_recommendation()
