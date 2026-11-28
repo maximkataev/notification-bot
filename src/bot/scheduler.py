@@ -13,7 +13,14 @@ from aiogram import Bot
 from src.utils.doppler import get_secret
 from src.utils.openai_client import get_client
 import httpx
-from src.db.database import GLOBAL_USER_ID, get_user_profile, get_news_prompt
+from src.db.database import (
+    GLOBAL_USER_ID,
+    get_item_shown_on,
+    get_news_prompt,
+    get_shown_keys,
+    get_user_profile,
+    record_shown_item,
+)
 from src.workers.todoist_client import get_todoist_tasks
 from src.ai.weather_sources import get_aggregated_weather, LOCATIONS
 from src.workers.news_fetcher import (
@@ -86,13 +93,13 @@ GOOD_NEWS_ONLY_USERS = {184010236}
 # Users who receive THEMED news only: business / art / fashion / good news (Юля)
 THEMED_NEWS_USERS = {498233237}
 # Users for whom the GWP water-cut section (Vazha Iverieli) is suppressed
-SKIP_WATER_CUTS_USERS = {498233237, 554351806}
+SKIP_WATER_CUTS_USERS = {498233237, 554351806, 184010236}
 # Users who get the server/VPS-and-domain expiry section (main user only)
 SERVER_SUBSCRIPTIONS_USERS = {71488343}
 # Users who get the r/tbilisi city highlight section (Максим, Миша)
 TBILISI_REDDIT_USERS = {71488343, 554351806}
 # Users whose digest omits exchange rates, podcasts/content, and the album of the day
-SKIP_RATES_USERS = {184010236}
+SKIP_RATES_USERS = {498233237}  # Юля
 SKIP_CONTENT_RECOMMENDATION_USERS = {184010236}
 SKIP_ALBUM_USERS = {184010236}
 # Users who get extra crypto news items (main user only) — active BTC/ETH/SOL trader
@@ -115,7 +122,7 @@ TECH_RUBRIC_USERS = {71488343}
 # appears on its own weekdays (0 = Monday) so a day carries 2-3 of them. Applies to
 # ROTATION_USERS only; other recipients keep their full daily set. The meme, the rubric
 # of the day and the book of the week (Wednesday) are not rotated.
-ROTATION_USERS = {71488343}
+ROTATION_USERS = {71488343, 498233237}  # Максим, Юля
 ROTATION_SCHEDULE = {
     "idiom_en": {0, 2, 4},   # пн, ср, пт
     "idiom_es": {1, 3, 5},   # вт, чт, сб
@@ -136,10 +143,56 @@ VIENNA_GOOD_NEWS_USERS = {498233237}
 NEWS_CURATION_USERS = {71488343}
 NEWS_CURATION_MIN = 5
 NEWS_CURATION_MAX = 7
-# Users who get the English idiom/euphemism of the day (Маша и Максим)
-IDIOM_OF_DAY_USERS = {184010236, 71488343}
-# Users who get the joke of the day (только Юля)
-JOKE_OF_DAY_USERS = {498233237}
+# Users who get the English idiom/euphemism of the day (Максим)
+IDIOM_OF_DAY_USERS = {71488343}
+# Users who get the joke of the day (Юля, Маша)
+JOKE_OF_DAY_USERS = {498233237, 184010236}
+# Users with the SHORT, tender digest (Маша): loving greeting, good news, rates,
+# weather, recommendations (place / movie / book), joke, memes and a loving
+# sign-off. No rubric/quote, air quality, holidays, idioms, water cuts.
+MINIMAL_DIGEST_USERS = {184010236}
+# Users without the rubric of the day / quote fallback (Юля; Маша via MINIMAL_DIGEST_USERS)
+SKIP_RUBRIC_USERS = {498233237}
+# Closing line of the digest, generated fresh every morning (see _digest_signoff)
+# and kept in shown_content so it never repeats. `fallback` is used only when GPT fails.
+SIGNOFF_STYLES = {
+    184010236: {  # Маша — пишет Максим, он рядом
+        "who": "подпись от мужа Максима жене Маше (он рядом с ней, это просто знак любви утром)",
+        "use_weekday": False,
+        "max_words": 10,
+        "rules": (
+            "Смысл: «я тебя люблю, чмок». Задать настроение, больше ничего.\n"
+            "- Можно игриво сравнить любовь с чем-то милым — хороший пример тона: "
+            "«люблю тебя сильнее, чем субботний завтрак» (не копируй его).\n"
+            "- Можно совсем просто: признание + поцелуй.\n"
+            "- НИКАКИХ бытовых деталей и картинок утра: кофе, одеяло, ресницы, сон, «просыпайся», «вставай», пожелания дня.\n"
+            "- Пиши от первого лица, как сам Максим.\n"
+            "- Одно эмодзи в конце."
+        ),
+        "fallback": "Люблю тебя, чмок 😘",
+    },
+    498233237: {  # Юля — пишет бот
+        "who": "тёплое прощание от бота утренней сводки для Юли",
+        "use_weekday": True,
+        "max_words": 25,
+        "rules": (
+            "Пишет бот, а не человек: никаких «брат», «сестрёнка», подписей и имён.\n"
+            "Формат: короткое доброе пожелание на день, затем «А ещё» и один приятный удивительный факт.\n"
+            "- Тон тёплый, как от заботливого друга. Без приказов («рвани», «не ной», «не ленись»), "
+            "без подколок и без бодрячка.\n"
+            "- Пожелание КАЖДЫЙ день устроено по-разному: другая конструкция, другие слова, разный смысл "
+            "(о хорошем настроении, о маленькой радости, о вкусном обеде, о приятной встрече, об уютном вечере, "
+            "об отдыхе, о вдохновении). Не начинай с «Пусть» и не повторяй прилагательные из прошлых подписей.\n"
+            "- Факт — одно ясное, грамотно сформулированное и точное утверждение; действительно удивительный и "
+            "общеизвестный (уровень Википедии), каждый раз на новую тему и из новой области. Не банальщина "
+            "вроде «у кошек пять пальцев» и не размытое «стало символом за несколько десятилетий». "
+            "Если не уверен в факте на 100% — возьми другой.\n"
+            "- Одно эмодзи в конце."
+        ),
+        "fallback": "Хорошего тебе дня! А ещё у осьминога три сердца 🐙",
+    },
+}
+SIGNOFF_CONTENT_TYPE = "digest_signoff"
 # Users who get the art masterpiece of the day (Юля)
 ART_OF_DAY_USERS = {498233237}
 # Users who get the place-of-the-day recommendation and their city:
@@ -223,6 +276,72 @@ def _section_due(user_id: int, section: str, weekday: int) -> bool:
     if user_id not in ROTATION_USERS:
         return True
     return weekday in ROTATION_SCHEDULE.get(section, set(range(7)))
+
+
+async def _digest_signoff(user_id: int, weekday_ru: str) -> Optional[str]:
+    """One-line sign-off at the end of the digest, different every morning.
+
+    Style per recipient comes from SIGNOFF_STYLES (Маша — from Максим,
+    «люблю, чмок»; Юля — from the bot, a warm wish + a fact). Every line sent is stored in shown_content per user and the recent
+    ones are given to GPT as "do not repeat"; a re-run on the same day returns that
+    day's line. The style's fallback line is used only when generation fails.
+    Returns None for users without a sign-off.
+    """
+    style = SIGNOFF_STYLES.get(user_id)
+    if not style:
+        return None
+    content_type = SIGNOFF_CONTENT_TYPE
+    today = datetime.now(timezone("Asia/Tbilisi")).strftime("%Y-%m-%d")
+    try:
+        cached = await get_item_shown_on(user_id, content_type, today)
+        if cached and cached.get("text"):
+            return cached["text"]
+        recent = await get_shown_keys(user_id, content_type, days=60)
+    except Exception as e:
+        logger.warning(f"Sign-off history failed: {type(e).__name__}: {str(e)[:100]}")
+        recent = []
+
+    avoid = ""
+    if recent:
+        avoid = "\n\nПрошлые подписи. НЕ повторяй их слова, конструкции, эмодзи и темы:\n" + "\n".join(
+            f"- {r}" for r in recent[-30:]
+        )
+    day_part = f" Сегодня {weekday_ru}." if style.get("use_weekday", True) else ""
+    prompt = f"""Напиши ОДНУ короткую строку (до {style.get('max_words', 14)} слов) — {style['who']} в конце утреннего сообщения.{day_part}
+
+{style['rules']}
+
+Не обращайся по имени и не подписывайся.{avoid}
+
+Ответ — только сама строка."""
+    text = None
+    try:
+        response = await get_client().chat.completions.create(
+            model="gpt-5.4-mini",
+            max_completion_tokens=120,
+            temperature=1.0,
+            messages=[
+                {"role": "system", "content": "You write short, warm, witty one-line notes in Russian."},
+                {"role": "user", "content": prompt},
+            ],
+        )
+        raw = (response.choices[0].message.content or "").strip().strip('"«»')
+        text = raw.splitlines()[0].strip() if raw else None
+    except Exception as e:
+        logger.warning(f"Sign-off generation failed: {type(e).__name__}: {str(e)[:100]}")
+
+    if not text or len(text) < 5 or text in recent:
+        logger.warning(f"Sign-off unusable for user {user_id}, using fallback line")
+        return style["fallback"]
+
+    try:
+        await record_shown_item(
+            user_id, content_type, text, title=text, payload={"text": text}, shown_date=today
+        )
+    except Exception as e:
+        logger.warning(f"Sign-off not recorded: {type(e).__name__}: {str(e)[:100]}")
+    logger.info(f"✓ Sign-off for {user_id}: {text}")
+    return text
 
 
 async def _stocks_news_due(weekday: int) -> bool:
@@ -439,6 +558,10 @@ async def _morning_digest_impl(
 
     message_lines = []
 
+    # Short tender digest (Маша) — see MINIMAL_DIGEST_USERS
+    minimal_digest = user_id in MINIMAL_DIGEST_USERS
+    skip_rubric = minimal_digest or user_id in SKIP_RUBRIC_USERS
+
     # Weekday in Tbilisi — drives the section rotation and the weekly sections below
     current_weekday = datetime.now(timezone("Asia/Tbilisi")).weekday()
 
@@ -448,7 +571,9 @@ async def _morning_digest_impl(
     logger.info("Fetching rubric of the day (fallback: quote)")
     fact = None
     try:
-        if user_id in TECH_RUBRIC_USERS:
+        if skip_rubric:
+            logger.info(f"Skipping rubric of the day for user {user_id}")
+        elif user_id in TECH_RUBRIC_USERS:
             fact = await get_fact_of_day(owner_id=user_id, include_tech=True)
         else:
             fact = await get_fact_of_day(owner_id=GLOBAL_USER_ID)
@@ -465,7 +590,7 @@ async def _morning_digest_impl(
             link_title = fact.get("link_title") or "Источник"
             message_lines.append(f'<a href="{_esc_attr(fact["url"])}">{_esc(link_title)}</a>')
         message_lines.append("")
-    else:
+    elif not skip_rubric:
         logger.info("Fact of day unavailable, falling back to quote of the day")
         quote = await get_quote_of_day()
         if quote:
@@ -488,7 +613,7 @@ async def _morning_digest_impl(
     # Add air quality for the user's city (Tbilisi by default, Vienna for Юля)
     _loc_cfg = LOCATIONS.get(weather_location, LOCATIONS["tbilisi"])
     logger.info(f"Fetching air quality for {weather_location}")
-    air_quality = await get_air_quality(_loc_cfg["lat"], _loc_cfg["lon"])
+    air_quality = None if minimal_digest else await get_air_quality(_loc_cfg["lat"], _loc_cfg["lon"])
     if air_quality:
         aqi = air_quality.get("aqi", "?")
         desc = air_quality.get("description", "")
@@ -511,18 +636,21 @@ async def _morning_digest_impl(
             pm25_str = ""
         message_lines.append(f"💨 Качество воздуха: AQI {aqi} {desc}{pm25_str}")
         message_lines.append("")
-    else:
+    elif not minimal_digest:
         logger.warning("Air quality fetch failed")
         message_lines.append("💨 Качество воздуха: недоступно")
         message_lines.append("")
 
     # Check for today's holidays and events
     logger.info("Checking for holidays and events")
-    today_holidays, today_events = await asyncio.gather(
-        get_today_holidays(),
-        get_today_events(),
-        return_exceptions=True,
-    )
+    if minimal_digest:
+        today_holidays, today_events = None, None
+    else:
+        today_holidays, today_events = await asyncio.gather(
+            get_today_holidays(),
+            get_today_events(),
+            return_exceptions=True,
+        )
 
     if not isinstance(today_holidays, Exception) and today_holidays:
         for holiday_text, emoji in today_holidays:
@@ -929,6 +1057,20 @@ async def _morning_digest_impl(
 - Без клише («начни день с улыбки», «ты можешь всё», «заряд энергии») и без официоза{news_context}
 
 Пример ТОЛЬКО для тона (не повторяй его дословно, придумай свой вариант подводки): "Доброе утро{name_part}! Наконец-то начинается этот солнечный (должно соответствовать реальной погоде, солнечный необязательно) {weekday_ru} день."
+
+Ответ — только текст приветствия, строго 1-2 предложения."""  # noqa: E501
+
+    if minimal_digest:
+        intro_prompt = f"""Напиши КОРОТКОЕ (1-2 предложения) нежное утреннее приветствие для {user_name or 'любимой'} ({user_gender} рода) от любящего мужа Максима.
+
+Сегодня {weekday_ru}. {weather_desc}. {weather_details}
+
+Требования:
+- Обратись по имени строго «{user_name or 'любимая'}», без уменьшительных форм имени (никаких «Машенька», «Машуля»)
+- Тепло, нежно, с лёгкой улыбкой — как утреннее сообщение от любящего человека
+- Естественно упомяни день недели
+- Заверши короткой подводкой к сводке, каждый раз своими словами
+- Без приторных клише и без официоза; признание в любви НЕ пиши — оно будет в подписи{news_context}
 
 Ответ — только текст приветствия, строго 1-2 предложения."""  # noqa: E501
 
@@ -1475,6 +1617,10 @@ async def _morning_digest_impl(
                 message_lines.append(f"{title} — {source}")
 
         message_lines.append("")
+
+    signoff = await _digest_signoff(user_id, weekday_ru)
+    if signoff:
+        message_lines.append(_esc(signoff))
 
     final_message = "\n".join(message_lines)
     logger.info(
