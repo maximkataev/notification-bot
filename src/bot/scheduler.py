@@ -14,6 +14,8 @@ from src.utils.doppler import get_secret
 from src.utils.openai_client import get_client
 import httpx
 from src.db.database import (
+    get_digest_note,
+    request_digest_note,
     GLOBAL_USER_ID,
     get_item_shown_on,
     get_news_prompt,
@@ -156,21 +158,6 @@ SKIP_RUBRIC_USERS = {498233237}
 # Closing line of the digest, generated fresh every morning (see _digest_signoff)
 # and kept in shown_content so it never repeats. `fallback` is used only when GPT fails.
 SIGNOFF_STYLES = {
-    184010236: {  # Маша — пишет Максим, он рядом
-        "who": "подпись от мужа Максима жене Маше (он рядом с ней, это просто знак любви утром)",
-        "use_weekday": False,
-        "max_words": 10,
-        "rules": (
-            "Смысл: «я тебя люблю, чмок». Задать настроение, больше ничего.\n"
-            "- Можно игриво сравнить любовь с чем-то милым — хороший пример тона: "
-            "«люблю тебя сильнее, чем субботний завтрак» (не копируй его).\n"
-            "- Можно совсем просто: признание + поцелуй.\n"
-            "- НИКАКИХ бытовых деталей и картинок утра: кофе, одеяло, ресницы, сон, «просыпайся», «вставай», пожелания дня.\n"
-            "- Пиши от первого лица, как сам Максим.\n"
-            "- Одно эмодзи в конце."
-        ),
-        "fallback": "Люблю тебя, чмок 😘",
-    },
     498233237: {  # Юля — пишет бот
         "who": "тёплое прощание от бота утренней сводки для Юли",
         "use_weekday": True,
@@ -193,6 +180,11 @@ SIGNOFF_STYLES = {
     },
 }
 SIGNOFF_CONTENT_TYPE = "digest_signoff"
+# Users whose closing line is NOT generated: every evening the bot asks Максим what to
+# write and his reply closes the next morning's digest (see note_handler). No reply →
+# no closing line at all.
+PERSONAL_NOTE_USERS = {184010236}  # Маша
+NOTE_PROMPT_HOUR = 21
 # Users who get the art masterpiece of the day (Юля)
 ART_OF_DAY_USERS = {498233237}
 # Users who get the place-of-the-day recommendation and their city:
@@ -281,17 +273,23 @@ def _section_due(user_id: int, section: str, weekday: int) -> bool:
 async def _digest_signoff(user_id: int, weekday_ru: str) -> Optional[str]:
     """One-line sign-off at the end of the digest, different every morning.
 
-    Style per recipient comes from SIGNOFF_STYLES (Маша — from Максим,
-    «люблю, чмок»; Юля — from the bot, a warm wish + a fact). Every line sent is stored in shown_content per user and the recent
+    Style per recipient comes from SIGNOFF_STYLES (Юля — from the bot, a warm wish + a fact).
+    Users in PERSONAL_NOTE_USERS (Маша) get Максим's own evening note instead, or nothing. Every line sent is stored in shown_content per user and the recent
     ones are given to GPT as "do not repeat"; a re-run on the same day returns that
     day's line. The style's fallback line is used only when generation fails.
     Returns None for users without a sign-off.
     """
+    today = datetime.now(timezone("Asia/Tbilisi")).strftime("%Y-%m-%d")
+    if user_id in PERSONAL_NOTE_USERS:
+        try:
+            return await get_digest_note(user_id, today)
+        except Exception as e:
+            logger.warning(f"Digest note lookup failed: {type(e).__name__}: {str(e)[:100]}")
+            return None
     style = SIGNOFF_STYLES.get(user_id)
     if not style:
         return None
     content_type = SIGNOFF_CONTENT_TYPE
-    today = datetime.now(timezone("Asia/Tbilisi")).strftime("%Y-%m-%d")
     try:
         cached = await get_item_shown_on(user_id, content_type, today)
         if cached and cached.get("text"):
@@ -1070,7 +1068,7 @@ async def _morning_digest_impl(
 - Тепло, нежно, с лёгкой улыбкой — как утреннее сообщение от любящего человека
 - Естественно упомяни день недели
 - Заверши короткой подводкой к сводке, каждый раз своими словами
-- Без приторных клише и без официоза; признание в любви НЕ пиши — оно будет в подписи{news_context}
+- Без приторных клише и без официоза; признание в любви НЕ пиши{news_context}
 
 Ответ — только текст приветствия, строго 1-2 предложения."""  # noqa: E501
 
@@ -1780,6 +1778,24 @@ async def check_precipitation_alert(bot: Bot, chat_id: int):
         logger.warning(f"Precipitation alert failed: {e}")
 
 
+async def ask_digest_note(bot: Bot, author_chat_id: int):
+    """Evening question to Максим: what to write at the end of tomorrow's digest."""
+    note_date = (datetime.now(timezone("Asia/Tbilisi")) + timedelta(days=1)).strftime("%Y-%m-%d")
+    try:
+        for target in PERSONAL_NOTE_USERS:
+            await request_digest_note(target, note_date)
+            name = USER_NAMES.get(target, "ей")
+            await bot.send_message(
+                author_chat_id,
+                f"Что написать {name} в конце завтрашнего дайджеста? Просто ответь сообщением. "
+                f"Не ответишь, подписи не будет.",
+                disable_web_page_preview=True,
+            )
+        logger.info(f"✓ Digest note requested for {note_date}")
+    except Exception as e:
+        logger.error(f"Digest note request failed: {type(e).__name__}: {str(e)[:150]}")
+
+
 def _get_secondary_users() -> list:
     """
     Get list of secondary users from TELEGRAM_SECONDARY_USERS env var (JSON format).
@@ -1852,6 +1868,15 @@ def init_scheduler(bot: Bot, user_id: int, chat_id: int = None):
             name=f"Morning digest (secondary user {secondary_user_id})",
         )
         logger.info(f"  ✓ Secondary digest scheduled for user {secondary_user_id} (without tasks/sports)")
+
+    # Evening question to Максим: closing line for Маша's next digest
+    scheduler.add_job(
+        ask_digest_note,
+        CronTrigger(hour=NOTE_PROMPT_HOUR, minute=0, timezone=tbilisi_tz),
+        args=[bot, chat_id],
+        id="ask_digest_note",
+        name="Evening question: note for Маша's digest",
+    )
 
     # Update historical forex rates every 1 hour (for digest)
     from apscheduler.triggers.interval import IntervalTrigger

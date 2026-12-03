@@ -28,6 +28,7 @@ from src.bot.handlers import (
     health_handler,
     move_handler,
     events_handler,
+    note_handler,
 )
 from src.bot.scheduler import init_scheduler
 from src.workers.currency_monitor import CurrencyMonitor
@@ -102,7 +103,8 @@ async def info_command(message: types.Message):
         "/newsreset - вернуть default\n\n"
         "ДАЙДЖЕСТ:\n"
         "/digest - отправить дайджест сейчас\n"
-        "(обычно в 08:00)\n\n"
+        "(обычно в 08:00)\n"
+        "/note <текст> - подпись для Маши в следующем дайджесте\n\n"
         "СОБЫТИЯ:\n"
         "/events - мероприятия в Тбилиси на неделю\n\n"
         "СИСТЕМА:\n"
@@ -143,6 +145,8 @@ async def setup_dispatcher(bot: Bot) -> Dispatcher:
     logger.info("  ✓ health_handler router registered")
     dp.include_router(events_handler.router)
     logger.info("  ✓ events_handler router registered")
+    dp.include_router(note_handler.router)
+    logger.info("  ✓ note_handler router registered")
     dp.include_router(plan_handler.router)
     logger.info("  ✓ plan_handler router registered (last due to catch-all handler)")
 

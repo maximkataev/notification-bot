@@ -103,6 +103,20 @@ async def init_db():
             "ON shown_content (user_id, content_type, shown_date)"
         )
 
+        # Evening-prompted notes from Максим that close another user's morning digest
+        await db.execute(
+            """
+            CREATE TABLE IF NOT EXISTS digest_notes (
+                id             INTEGER PRIMARY KEY AUTOINCREMENT,
+                target_user_id INTEGER NOT NULL,
+                note_date      TEXT NOT NULL,
+                text           TEXT,
+                created_at     TEXT DEFAULT (datetime('now')),
+                UNIQUE (target_user_id, note_date)
+            )
+            """
+        )
+
         await db.commit()
         logger.info("Database initialized")
 
@@ -511,3 +525,66 @@ async def reset_news_prompt(user_id: int):
         )
         await db.commit()
         logger.info(f"✓ News prompt reset for user {user_id}")
+
+
+# --- Digest notes: personal closing line written by Максим for another recipient ---
+# The bot asks him in the evening (row with text NULL = waiting for the answer), his
+# reply is stored for the next morning's digest date.
+
+async def request_digest_note(target_user_id: int, note_date: str) -> None:
+    """Mark that a note for `note_date`'s digest is awaited (keeps an existing answer)."""
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute(
+            "INSERT OR IGNORE INTO digest_notes (target_user_id, note_date) VALUES (?, ?)",
+            (target_user_id, note_date),
+        )
+        await db.commit()
+
+
+async def has_pending_digest_note() -> bool:
+    """True if any recent digest note is still waiting for Максим's answer."""
+    async with aiosqlite.connect(DB_PATH) as db:
+        cursor = await db.execute(
+            "SELECT 1 FROM digest_notes WHERE text IS NULL AND note_date >= ? LIMIT 1",
+            (_history_cutoff(1),),
+        )
+        return await cursor.fetchone() is not None
+
+
+async def save_digest_note(text: str, target_user_id: int, note_date: Optional[str] = None) -> str:
+    """Store the note. Without `note_date` it fills the newest pending request.
+
+    Returns the date the note was saved for.
+    """
+    async with aiosqlite.connect(DB_PATH) as db:
+        if note_date is None:
+            cursor = await db.execute(
+                "SELECT note_date FROM digest_notes WHERE target_user_id = ? AND text IS NULL "
+                "ORDER BY note_date DESC LIMIT 1",
+                (target_user_id,),
+            )
+            row = await cursor.fetchone()
+            if not row:
+                return ""
+            note_date = row[0]
+        await db.execute(
+            """
+            INSERT INTO digest_notes (target_user_id, note_date, text) VALUES (?, ?, ?)
+            ON CONFLICT (target_user_id, note_date) DO UPDATE SET text = excluded.text
+            """,
+            (target_user_id, note_date, text),
+        )
+        await db.commit()
+    return note_date
+
+
+async def get_digest_note(target_user_id: int, note_date: str) -> Optional[str]:
+    """Return the note for this user's digest of `note_date`, if one was written."""
+    async with aiosqlite.connect(DB_PATH) as db:
+        cursor = await db.execute(
+            "SELECT text FROM digest_notes WHERE target_user_id = ? AND note_date = ?",
+            (target_user_id, note_date),
+        )
+        row = await cursor.fetchone()
+    text = (row[0] or "").strip() if row else ""
+    return text or None
